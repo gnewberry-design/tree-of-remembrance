@@ -57,7 +57,17 @@ loadMusic();
 const photoInput=$('photoInput'), uploadPreview=$('uploadPreview'), removePhoto=$('removePhoto'), submitButton=$('submitButton');
 const MAX_ORIGINAL=10*1024*1024, MAX_STORED=500*1024;
 let preparedPhoto='', photoBusy=false, photoError=false, sending=false, selectionVersion=0;
-function syncUploadControls(){submitButton.disabled=photoBusy||photoError||sending;photoInput.disabled=sending;removePhoto.disabled=sending;}
+let submissionsEnabled=false, photosEnabled=false, settingsKnown=false;
+const availability=document.createElement('p');availability.setAttribute('role','status');photoInput.parentElement.insertAdjacentElement('afterend',availability);
+function syncUploadControls(){submitButton.disabled=!settingsKnown||!submissionsEnabled||photoBusy||photoError||sending||(!photosEnabled&&!!preparedPhoto);photoInput.disabled=!settingsKnown||!photosEnabled||sending;removePhoto.disabled=sending;}
+async function refreshSubmissionSettings(){
+ settingsKnown=false;syncUploadControls();availability.textContent='Checking submission availability…';
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
+ try{const u=new URL(cfg.endpoint);u.searchParams.set('action','submissionSettings');const r=await fetch(u,{cache:'no-store',signal:controller.signal});const j=await r.json();if(!r.ok||j.ok!==true||typeof j.submissionsEnabled!=='boolean'||typeof j.photosEnabled!=='boolean')throw Error('Unavailable');submissionsEnabled=j.submissionsEnabled;photosEnabled=submissionsEnabled&&j.photosEnabled;settingsKnown=true;availability.textContent=!submissionsEnabled?'Public submissions are not yet open.':!photosEnabled?'Photograph uploads are currently disabled. Text-only memorials are welcome.':'Photograph uploads are available.';}
+ catch(e){submissionsEnabled=photosEnabled=false;availability.textContent='Submission availability could not be verified. Refresh the page to try again.';}
+ finally{clearTimeout(timer);syncUploadControls();}
+}
+refreshSubmissionSettings();
 function clearUpload(){selectionVersion++;preparedPhoto='';photoBusy=false;photoError=false;photoInput.value='';uploadPreview.removeAttribute('src');uploadPreview.hidden=true;removePhoto.hidden=true;$('photoStatus').textContent='';syncUploadControls();}
 function decodeImage(file){return new Promise((resolve,reject)=>{const url=URL.createObjectURL(file),img=new Image();img.onload=()=>{URL.revokeObjectURL(url);resolve(img)};img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error('This photograph could not be opened.'))};img.src=url;});}
 function encodedBytes(data){const b=data.split(',')[1];return Math.floor(b.length*3/4)-(b.endsWith('==')?2:b.endsWith('=')?1:0);}
@@ -85,13 +95,13 @@ photoInput.addEventListener('change',async()=>{
 });
 removePhoto.onclick=clearUpload;
 $('submission').onsubmit=async e=>{
- e.preventDefault();if(sending||photoBusy||photoError)return;
+ e.preventDefault();if(!settingsKnown||!submissionsEnabled||sending||photoBusy||photoError||(!photosEnabled&&preparedPhoto))return;
  if(!cfg.endpoint){$('status').textContent='Preview only: no submission was sent. Connect the backend first.';return;}
  const f=new FormData(e.target),o=Object.fromEntries(f);o.fallen=f.has('fallen');o.consent=f.has('consent');delete o.photo;
  if(photoInput.files.length&&!preparedPhoto){$('status').textContent='Please prepare or remove your photograph first.';return;}
  if(preparedPhoto)o.photo=preparedPhoto;
  sending=true;syncUploadControls();
- try{$('status').textContent='Sending…';const r=await fetch(cfg.endpoint,{method:'POST',body:JSON.stringify(o)});const j=await r.json();if(!j.ok){$('status').textContent=j.message||'Submission was not accepted.';return;}$('status').textContent='Submitted for review. Thank you.';e.target.reset();clearUpload();}
+ try{$('status').textContent='Sending…';const r=await fetch(cfg.endpoint,{method:'POST',body:JSON.stringify(o)});const j=await r.json();if(!j.ok){$('status').textContent=j.message||'Submission was not accepted.';if(j.message==='Photograph uploads are currently disabled.'||j.message==='Public submissions are not yet open.')await refreshSubmissionSettings();return;}$('status').textContent='Submitted for review. Thank you.';e.target.reset();clearUpload();}
  catch(error){$('status').textContent='Submission could not be confirmed. Please contact the church before trying again.';}
  finally{sending=false;syncUploadControls();}
 };apply();load();
